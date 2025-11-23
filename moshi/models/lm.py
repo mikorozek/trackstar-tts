@@ -254,10 +254,6 @@ class LMModel(StreamingContainer):
         if self.fuser is not None:
             self.fuser.to(device=device)
         self._init_weights()
-        logger.info(
-            "Enabling gradients for self.transformer (backbone), self.emb, self.text_emb"
-        )
-        self.requires_grad_(True)
         if quantize:
             replace_linear_with_qlinear(self)
 
@@ -618,6 +614,9 @@ class LMGen(StreamingModule[_LMGenState]):
         super().__init__()
 
         self.lm_model = lm_model
+        if gradient_accumulator is not None:
+            self.lm_model.requires_grad_(True)
+            self.gradient_accumulator = gradient_accumulator
         self.lm_model.set_streaming_detached(True)
         self.use_sampling = use_sampling
         self.temp = temp
@@ -639,7 +638,6 @@ class LMGen(StreamingModule[_LMGenState]):
         self.support_out_of_sync = support_out_of_sync
         self.cfg_is_masked_until = cfg_is_masked_until
         self.cfg_is_no_text = cfg_is_no_text
-        self.gradient_accumulator = gradient_accumulator
         if self.cfg_coef != 1.0:
             if not self.cfg_is_no_text and not self.cfg_is_masked_until:
                 assert (
@@ -795,32 +793,35 @@ class LMGen(StreamingModule[_LMGenState]):
                 input_ = input_.repeat(2, 1, 1)
             if self.cfg_is_no_text:
                 input_[B:, :1] = torch.where(~is_init[:, :1], zero, input_[B:, :1])
-        for layer in self.lm_model.transformer.layers:
-            if (
-                hasattr(layer, "self_attn")
-                and layer.self_attn._streaming_state is not None
-            ):
-                mha_state = layer.self_attn._streaming_state
-                mha_state.offset.detach_()
+        # Tu jest sekcja kodu którą dodałem...
+        if self.gradient_accumulator is not None:
+            for layer in self.lm_model.transformer.layers:
+                if (
+                    hasattr(layer, "self_attn")
+                    and layer.self_attn._streaming_state is not None
+                ):
+                    mha_state = layer.self_attn._streaming_state
+                    mha_state.offset.detach_()
 
-                if mha_state.kv_cache is not None:
-                    if mha_state.kv_cache.cache is not None:
-                        mha_state.kv_cache.cache.detach_()
+                    if mha_state.kv_cache is not None:
+                        if mha_state.kv_cache.cache is not None:
+                            mha_state.kv_cache.cache.detach_()
 
-            if (
-                hasattr(layer, "cross_attention")
-                and layer.cross_attention is not None
-                and layer.cross_attention._streaming_state is not None
-            ):
+                if (
+                    hasattr(layer, "cross_attention")
+                    and layer.cross_attention is not None
+                    and layer.cross_attention._streaming_state is not None
+                ):
 
-                cross_attn_state = layer.cross_attention._streaming_state
+                    cross_attn_state = layer.cross_attention._streaming_state
 
-                cross_attn_state.offset.detach_()
+                    cross_attn_state.offset.detach_()
 
-                if cross_attn_state.k_cross is not None:
-                    cross_attn_state.k_cross.detach_()
-                if cross_attn_state.v_cross is not None:
-                    cross_attn_state.v_cross.detach_()
+                    if cross_attn_state.k_cross is not None:
+                        cross_attn_state.k_cross.detach_()
+                    if cross_attn_state.v_cross is not None:
+                        cross_attn_state.v_cross.detach_()
+        # Tu się kończy sekcja kodu, która jest odpowiedzialna za zrobienie detachy w KV Cache
         audio_tokens = None
         with torch.enable_grad():
             transformer_out, text_logits = self.lm_model.forward_text(
@@ -855,6 +856,7 @@ class LMGen(StreamingModule[_LMGenState]):
             )
             if state.graphed_depth is not None:
                 if depformer_replace_tokens is None:
+                    # w depformer_step też jest zmiana -> trzeba było tak samo detachnąć KV Cache
                     audio_tokens, loss_audio = self.depformer_step(
                         text_token, transformer_out
                     )
@@ -902,26 +904,13 @@ class LMGen(StreamingModule[_LMGenState]):
 
                     if backbone_flatten_grads:
                         flat_grad_backbone_tensor = torch.cat(backbone_flatten_grads)
-                        print(
-                            f"Total Grad norm (Backbone): {flat_grad_backbone_tensor.norm().item()}"
-                        )
-                        print(
-                            f"Shape of grad (Backbone): {flat_grad_backbone_tensor.shape}"
-                        )
                         self.gradient_accumulator.accumulate_backbone(
                             flat_grad_backbone_tensor
                         )
                     else:
-                        print("Backbone None")
                         self.gradient_accumulator.accumulate_backbone(None)
                     if depformer_flatten_grads:
                         flat_grad_depformer_tensor = torch.cat(depformer_flatten_grads)
-                        print(
-                            f"Total Grad norm (Depformer): {flat_grad_depformer_tensor.norm().item()}"
-                        )
-                        print(
-                            f"Shape of grad (Depformer): {flat_grad_depformer_tensor.shape}"
-                        )
                         self.gradient_accumulator.accumulate_depformer(
                             flat_grad_depformer_tensor
                         )
@@ -1026,7 +1015,9 @@ class LMGen(StreamingModule[_LMGenState]):
                         mha_state.offset.detach_()
                         if mha_state.kv_cache is not None:
                             if mha_state.kv_cache.cache is not None:
-                                mha_state.kv_cache.cache = mha_state.kv_cache.cache.detach_().clone()
+                                mha_state.kv_cache.cache = (
+                                    mha_state.kv_cache.cache.detach_().clone()
+                                )
                 input_ = prev_token[:, None, None]
                 if self.cfg_coef != 1.0:
                     input_ = input_.repeat(2, 1, 1)
