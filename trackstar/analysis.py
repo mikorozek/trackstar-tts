@@ -6,7 +6,7 @@ from torch.utils.data import DataLoader
 from typing import Tuple, List, Dict, Any
 
 from trackstar.dataset import TextFileDataset
-from trackstar.projection import BasicProjector, CudaProjector, ProjectionType
+from trackstar.projection import BasicProjector, ProjectionType
 from trackstar.hessian import (
     compute_autocorrelation,
     apply_hessian_correction,
@@ -89,40 +89,21 @@ class InfluenceAnalyzer:
 
             if projector is None:
                 grad_dim = grad.numel()
-                print(
-                    f"Gradient dimension: {grad_dim:,} ({grad_dim / 1e6:.1f}M parameters)"
+                print(f"Gradient dimension: {grad_dim:,} ({grad_dim / 1e6:.1f}M parameters)")
+                print(f"Using BasicProjector with block_size=5 (~15.6 GB)")
+
+                projector = BasicProjector(
+                    grad_dim=grad_dim,
+                    proj_dim=proj_dim,
+                    seed=proj_seed,
+                    proj_type=ProjectionType.rademacher,
+                    device=self.device,
+                    block_size=5,  # Small blocks to fit in GPU memory
                 )
+                print("✓ BasicProjector initialized")
 
-                # Try CudaProjector first (fast, memory-efficient)
-                try:
-                    print("Attempting to use CudaProjector (fast CUDA kernel)...")
-                    projector = CudaProjector(
-                        grad_dim=grad_dim,
-                        proj_dim=proj_dim,
-                        seed=proj_seed,
-                        proj_type=ProjectionType.rademacher,
-                        device=self.device,
-                        max_batch_size=8,
-                    )
-                    print("✓ Using CudaProjector")
-                except (ImportError, ModuleNotFoundError) as e:
-                    print(f"CudaProjector not available: {e}")
-                    print("Falling back to BasicProjector on CPU...")
-                    projector = BasicProjector(
-                        grad_dim=grad_dim,
-                        proj_dim=proj_dim,
-                        seed=proj_seed,
-                        proj_type=ProjectionType.rademacher,
-                        device=torch.device("cpu"),
-                    )
-                    print("✓ Using BasicProjector on CPU")
-
-            if projector.device.type == "cpu":
-                projection = projector.project(grad.cpu().unsqueeze(0), model_id=0)
-                all_projections.append(projection)  # Keep on CPU
-            else:
-                projection = projector.project(grad.unsqueeze(0), model_id=0)
-                all_projections.append(projection.cpu())
+            projection = projector.project(grad.unsqueeze(0), model_id=0)
+            all_projections.append(projection.cpu())
 
             all_texts.append(text_batch)
 
@@ -183,29 +164,15 @@ class InfluenceAnalyzer:
             return []
 
         print("Creating projector for query...")
-        try:
-            projector = CudaProjector(
-                grad_dim=proj_params["grad_dim"],
-                proj_dim=proj_params["proj_dim"],
-                seed=proj_params["seed"],
-                proj_type=ProjectionType(proj_params["proj_type"]),
-                device=self.device,
-                max_batch_size=8,
-            )
-            projected_query = projector.project(grad_query.unsqueeze(0), model_id=0)
-        except (ImportError, ModuleNotFoundError):
-            print("CudaProjector not available, using BasicProjector on CPU...")
-            projector = BasicProjector(
-                grad_dim=proj_params["grad_dim"],
-                proj_dim=proj_params["proj_dim"],
-                seed=proj_params["seed"],
-                proj_type=ProjectionType(proj_params["proj_type"]),
-                device=torch.device("cpu"),
-            )
-            projected_query = projector.project(
-                grad_query.cpu().unsqueeze(0), model_id=0
-            )
-            projected_query = projected_query.to(self.device)
+        projector = BasicProjector(
+            grad_dim=proj_params["grad_dim"],
+            proj_dim=proj_params["proj_dim"],
+            seed=proj_params["seed"],
+            proj_type=ProjectionType(proj_params["proj_type"]),
+            device=self.device,
+            block_size=5,  # Same as training
+        )
+        projected_query = projector.project(grad_query.unsqueeze(0), model_id=0)
 
         corrected_query = apply_hessian_correction(projected_query, R_train)
 
