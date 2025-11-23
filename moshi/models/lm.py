@@ -895,27 +895,20 @@ class LMGen(StreamingModule[_LMGenState]):
 
                     self.lm_model.zero_grad()
                     loss_total.backward()
-                    backbone_flatten_grads = [
-                        p.grad.view(-1) for p in backbone_params if p.grad is not None
+                    backbone_grads = [
+                        p.grad for p in backbone_params if p.grad is not None
                     ]
-                    depformer_flatten_grads = [
-                        p.grad.view(-1) for p in depformer_params if p.grad is not None
+                    depformer_grads = [
+                        p.grad for p in depformer_params if p.grad is not None
                     ]
 
-                    if backbone_flatten_grads:
-                        flat_grad_backbone_tensor = torch.cat(backbone_flatten_grads)
-                        self.gradient_accumulator.accumulate_backbone(
-                            flat_grad_backbone_tensor
-                        )
+                    if backbone_grads:
+                        self.gradient_accumulator.accumulate_backbone(backbone_grads)
                     else:
                         self.gradient_accumulator.accumulate_backbone(None)
-                    if depformer_flatten_grads:
-                        flat_grad_depformer_tensor = torch.cat(depformer_flatten_grads)
-                        self.gradient_accumulator.accumulate_depformer(
-                            flat_grad_depformer_tensor
-                        )
+                    if depformer_grads:
+                        self.gradient_accumulator.accumulate_depformer(depformer_grads)
                     else:
-                        print("Depformer None")
                         self.gradient_accumulator.accumulate_depformer(None)
                     self.lm_model.zero_grad()
                 except Exception as e:
