@@ -1,4 +1,3 @@
-
 import argparse
 from pathlib import Path
 from moshi.models.loaders import CheckpointInfo
@@ -11,16 +10,13 @@ def main():
         description="Find influential samples for a query using precomputed projections."
     )
     parser.add_argument(
-        "--query-text", 
-        type=str, 
-        required=True, 
-        help="The text query to analyze."
+        "--query-text", type=str, required=True, help="The text query to analyze."
     )
     parser.add_argument(
-        "--precomputed-path", 
-        type=str, 
-        required=True, 
-        help="Path to the .pt file containing precomputed projections and data."
+        "--precomputed-path",
+        type=str,
+        required=True,
+        help="Path to the .pt file containing precomputed projections and data.",
     )
     parser.add_argument(
         "--hf-repo",
@@ -35,7 +31,7 @@ def main():
     )
     parser.add_argument(
         "--voice",
-        default="expresso/ex03-ex01_happy_001_channel1_334s.wav",
+        default="expresso/ex01-ex02_default_001_channel1_168s.wav.1e68beda@240.safetensors",
         help="The voice to use, relative to the voice repo root.",
     )
     parser.add_argument(
@@ -60,7 +56,7 @@ def main():
     analyzer = InfluenceAnalyzer(device=args.device)
 
     print(f"Analyzing query: '{args.query_text}'")
-    
+
     analyzer.find_influence_from_precomputed(
         tts_model=tts_model,
         query_text=args.query_text,

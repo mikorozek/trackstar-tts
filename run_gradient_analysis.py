@@ -1,4 +1,3 @@
-
 import argparse
 from pathlib import Path
 from moshi.models.loaders import CheckpointInfo
@@ -11,16 +10,16 @@ def main():
         description="Run gradient analysis and save projections for a dataset."
     )
     parser.add_argument(
-        "--dataset-path", 
-        type=str, 
-        required=True, 
-        help="Path to the text file containing the dataset (one sample per line)."
+        "--dataset-path",
+        type=str,
+        required=True,
+        help="Path to the text file containing the dataset (one sample per line).",
     )
     parser.add_argument(
-        "--output-path", 
-        type=str, 
-        required=True, 
-        help="Path to save the output .pt file with projections."
+        "--output-path",
+        type=str,
+        required=True,
+        help="Path to save the output .pt file with projections.",
     )
     parser.add_argument(
         "--hf-repo",
@@ -35,7 +34,7 @@ def main():
     )
     parser.add_argument(
         "--voice",
-        default="expresso/ex03-ex01_happy_001_channel1_334s.wav",
+        default="expresso/ex01-ex02_default_001_channel1_168s.wav.1e68beda@240.safetensors",
         help="The voice to use, relative to the voice repo root.",
     )
     parser.add_argument(
@@ -45,16 +44,13 @@ def main():
         help="Device to run on, defaults to 'cuda'.",
     )
     parser.add_argument(
-        "--proj-dim",
-        type=int,
-        default=2048,
-        help="Dimension of the projected space."
+        "--proj-dim", type=int, default=2048, help="Dimension of the projected space."
     )
     parser.add_argument(
         "--proj-seed",
         type=int,
         default=42,
-        help="Random seed for the projection matrix."
+        help="Random seed for the projection matrix.",
     )
     args = parser.parse_args()
 
