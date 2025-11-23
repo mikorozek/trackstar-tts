@@ -6,7 +6,7 @@ from torch.utils.data import DataLoader
 from typing import Tuple, List, Dict, Any
 
 from trackstar.dataset import TextFileDataset
-from trackstar.projection import BasicProjector, ProjectionType
+from trackstar.projection import BasicProjector, CudaProjector, ProjectionType
 from trackstar.hessian import (
     compute_autocorrelation,
     apply_hessian_correction,
@@ -89,25 +89,42 @@ class InfluenceAnalyzer:
 
             if projector is None:
                 grad_dim = grad.numel()
-                print(f"[DEBUG] Gradient dimension: {grad_dim:,} ({grad_dim / 1e6:.1f}M parameters)")
-                print(f"[DEBUG] Gradient shape: {grad.shape}")
-                print(f"[DEBUG] Gradient device: {grad.device}")
-                print(f"[DEBUG] Gradient dtype: {grad.dtype}")
-                print(f"[DEBUG] Memory size: {grad.numel() * grad.element_size() / 1e9:.2f} GB")
-                # TEMPORARILY COMMENTED OUT FOR DEBUGGING
-                # projector = BasicProjector(
-                #     grad_dim=grad_dim,
-                #     proj_dim=proj_dim,
-                #     seed=proj_seed,
-                #     proj_type=ProjectionType.rademacher,
-                #     device=self.device,
-                # )
-                print("[DEBUG] Skipping projector initialization for now...")
-                return  # Exit early to test gradient collection only
+                print(
+                    f"Gradient dimension: {grad_dim:,} ({grad_dim / 1e6:.1f}M parameters)"
+                )
 
-            # projection = projector.project(grad.unsqueeze(0), model_id=0)
-            # all_projections.append(projection.cpu())
-            # all_texts.append(text_batch)
+                # Try CudaProjector first (fast, memory-efficient)
+                try:
+                    print("Attempting to use CudaProjector (fast CUDA kernel)...")
+                    projector = CudaProjector(
+                        grad_dim=grad_dim,
+                        proj_dim=proj_dim,
+                        seed=proj_seed,
+                        proj_type=ProjectionType.rademacher,
+                        device=self.device,
+                        max_batch_size=8,
+                    )
+                    print("✓ Using CudaProjector")
+                except (ImportError, ModuleNotFoundError) as e:
+                    print(f"CudaProjector not available: {e}")
+                    print("Falling back to BasicProjector on CPU...")
+                    projector = BasicProjector(
+                        grad_dim=grad_dim,
+                        proj_dim=proj_dim,
+                        seed=proj_seed,
+                        proj_type=ProjectionType.rademacher,
+                        device=torch.device("cpu"),
+                    )
+                    print("✓ Using BasicProjector on CPU")
+
+            if projector.device.type == "cpu":
+                projection = projector.project(grad.cpu().unsqueeze(0), model_id=0)
+                all_projections.append(projection)  # Keep on CPU
+            else:
+                projection = projector.project(grad.unsqueeze(0), model_id=0)
+                all_projections.append(projection.cpu())
+
+            all_texts.append(text_batch)
 
             if (i + 1) % 10 == 0:
                 print(f"Processed {i + 1}/{len(loader)} batches...")
@@ -136,7 +153,7 @@ class InfluenceAnalyzer:
                 "seed": projector.seed,
                 "proj_type": projector.proj_type.value,
             },
-            "R_train": R_train.cpu(),  # Save R_train for query inference
+            "R_train": R_train.cpu(),
         }
 
         torch.save(data_to_save, output_path)
@@ -156,40 +173,44 @@ class InfluenceAnalyzer:
         saved_data = torch.load(precomputed_path, map_location=self.device)
 
         proj_params = saved_data["projection_params"]
-        precomputed_projections = saved_data["projections"].to(
-            self.device
-        )  # Already normalized!
+        precomputed_projections = saved_data["projections"].to(self.device)
         texts = saved_data["texts"]
-        R_train = saved_data["R_train"].to(
-            self.device
-        )  # Load R_train for query correction
+        R_train = saved_data["R_train"].to(self.device)
 
-        print("Calculating gradient for query text...")
         grad_query = self._get_gradient_for_text(tts_model, query_text, voice_path)
         if grad_query is None:
             print("Error: unable to collect the gradient for query. Stopping.")
             return []
 
-        # Step 1: Project the query gradient (same projector as training data)
-        projector = BasicProjector(
-            grad_dim=proj_params["grad_dim"],
-            proj_dim=proj_params["proj_dim"],
-            seed=proj_params["seed"],
-            proj_type=ProjectionType(proj_params["proj_type"]),
-            device=self.device,
-        )
-        projected_query = projector.project(grad_query.unsqueeze(0), model_id=0)
+        print("Creating projector for query...")
+        try:
+            projector = CudaProjector(
+                grad_dim=proj_params["grad_dim"],
+                proj_dim=proj_params["proj_dim"],
+                seed=proj_params["seed"],
+                proj_type=ProjectionType(proj_params["proj_type"]),
+                device=self.device,
+                max_batch_size=8,
+            )
+            projected_query = projector.project(grad_query.unsqueeze(0), model_id=0)
+        except (ImportError, ModuleNotFoundError):
+            print("CudaProjector not available, using BasicProjector on CPU...")
+            projector = BasicProjector(
+                grad_dim=proj_params["grad_dim"],
+                proj_dim=proj_params["proj_dim"],
+                seed=proj_params["seed"],
+                proj_type=ProjectionType(proj_params["proj_type"]),
+                device=torch.device("cpu"),
+            )
+            projected_query = projector.project(
+                grad_query.cpu().unsqueeze(0), model_id=0
+            )
+            projected_query = projected_query.to(self.device)
 
-        # Step 2: Apply SAME Hessian correction R^(-1/2) as training data
-        print("Applying Hessian correction to query...")
         corrected_query = apply_hessian_correction(projected_query, R_train)
 
-        # Step 3: Normalize query (precomputed projections are already normalized)
-        print("Normalizing query...")
         normalized_query = F.normalize(corrected_query, p=2, dim=1)
 
-        print("Calculating cosine similarity against precomputed projections...")
-        # Compute scores (both are already normalized, so this is cosine similarity)
         scores = (normalized_query @ precomputed_projections.T).squeeze(0)
 
         influence_scores = list(zip(scores.cpu().tolist(), texts))
