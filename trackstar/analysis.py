@@ -7,7 +7,10 @@ from typing import Tuple, List, Dict, Any
 
 from trackstar.dataset import TextFileDataset
 from trackstar.projection import BasicProjector, ProjectionType
-
+from trackstar.hessian import (
+    compute_autocorrelation,
+    apply_hessian_correction,
+)
 
 from .gradients import GradientCollector
 from moshi.models.tts import TTSModel
@@ -35,22 +38,26 @@ class InfluenceAnalyzer:
             print(f"Error while generating text: '{text}': {e}")
             return None
 
-        backbone_gradient = self.collector.get_backbone_gradient()
-        depformer_gradient = self.collector.get_depformer_gradient()
+        backbone_gradients = self.collector.get_backbone_gradient()
+        depformer_gradients = self.collector.get_depformer_gradient()
 
-        all_grads = [backbone_gradient, depformer_gradient]
+        all_grad_lists = []
+        if backbone_gradients is not None:
+            all_grad_lists.append(backbone_gradients)
+        if depformer_gradients is not None:
+            all_grad_lists.append(depformer_gradients)
 
-        valid_grads = [g for g in all_grads if g is not None]
-
-        if not valid_grads:
+        if not all_grad_lists:
             return None
 
-        final_grad = torch.cat(valid_grads)
+        flattened_grads = []
+        for grad_list in all_grad_lists:
+            for grad_tensor in grad_list:
+                flattened_grads.append(grad_tensor.view(-1))
 
-        norm = torch.linalg.vector_norm(final_grad.float())
-        normalized_grad = final_grad / (norm + 1e-8)
+        final_grad = torch.cat(flattened_grads)
 
-        return normalized_grad
+        return final_grad
 
     def analyze_and_save_projections(
         self,
@@ -102,10 +109,19 @@ class InfluenceAnalyzer:
             print("No projections were generated. Aborting save.")
             return
 
-        projections_tensor = torch.cat(all_projections, dim=0)
+        projections_tensor = torch.cat(all_projections, dim=0).to(self.device)
+        print(
+            f"Collected {projections_tensor.shape[0]} projections with dimension {projections_tensor.shape[1]}"
+        )
+
+        R_train = compute_autocorrelation(projections_tensor)
+
+        corrected_projections = apply_hessian_correction(projections_tensor, R_train)
+
+        normalized_projections = F.normalize(corrected_projections, p=2, dim=1)
 
         data_to_save = {
-            "projections": projections_tensor,
+            "projections": normalized_projections.cpu(),
             "texts": all_texts,
             "projection_params": {
                 "grad_dim": projector.grad_dim,
@@ -113,6 +129,7 @@ class InfluenceAnalyzer:
                 "seed": projector.seed,
                 "proj_type": projector.proj_type.value,
             },
+            "R_train": R_train.cpu(),  # Save R_train for query inference
         }
 
         torch.save(data_to_save, output_path)
@@ -132,8 +149,13 @@ class InfluenceAnalyzer:
         saved_data = torch.load(precomputed_path, map_location=self.device)
 
         proj_params = saved_data["projection_params"]
-        precomputed_projections = saved_data["projections"].to(self.device)
+        precomputed_projections = saved_data["projections"].to(
+            self.device
+        )  # Already normalized!
         texts = saved_data["texts"]
+        R_train = saved_data["R_train"].to(
+            self.device
+        )  # Load R_train for query correction
 
         print("Calculating gradient for query text...")
         grad_query = self._get_gradient_for_text(tts_model, query_text, voice_path)
@@ -141,6 +163,7 @@ class InfluenceAnalyzer:
             print("Error: unable to collect the gradient for query. Stopping.")
             return []
 
+        # Step 1: Project the query gradient (same projector as training data)
         projector = BasicProjector(
             grad_dim=proj_params["grad_dim"],
             proj_dim=proj_params["proj_dim"],
@@ -148,17 +171,19 @@ class InfluenceAnalyzer:
             proj_type=ProjectionType(proj_params["proj_type"]),
             device=self.device,
         )
-
-        # Project the query gradient
         projected_query = projector.project(grad_query.unsqueeze(0), model_id=0)
 
-        print("Calculating cosine similarity against precomputed projections...")
-        # Normalize vectors for cosine similarity
-        projected_query_norm = F.normalize(projected_query, p=2, dim=1)
-        precomputed_projections_norm = F.normalize(precomputed_projections, p=2, dim=1)
+        # Step 2: Apply SAME Hessian correction R^(-1/2) as training data
+        print("Applying Hessian correction to query...")
+        corrected_query = apply_hessian_correction(projected_query, R_train)
 
-        # Compute scores
-        scores = (projected_query_norm @ precomputed_projections_norm.T).squeeze(0)
+        # Step 3: Normalize query (precomputed projections are already normalized)
+        print("Normalizing query...")
+        normalized_query = F.normalize(corrected_query, p=2, dim=1)
+
+        print("Calculating cosine similarity against precomputed projections...")
+        # Compute scores (both are already normalized, so this is cosine similarity)
+        scores = (normalized_query @ precomputed_projections.T).squeeze(0)
 
         influence_scores = list(zip(scores.cpu().tolist(), texts))
         influence_scores.sort(key=lambda x: x[0], reverse=True)
@@ -196,7 +221,6 @@ class InfluenceAnalyzer:
         influence_scores = []
         start_scan = time.time()
         for train_text_batch in loader:
-            # Assuming loader returns a list of strings
             train_text = (
                 train_text_batch[0]
                 if isinstance(train_text_batch, list)
