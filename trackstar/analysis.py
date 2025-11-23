@@ -89,18 +89,25 @@ class InfluenceAnalyzer:
 
             if projector is None:
                 grad_dim = grad.numel()
-                print(f"Initialized projector with gradient dimension: {grad_dim}")
-                projector = BasicProjector(
-                    grad_dim=grad_dim,
-                    proj_dim=proj_dim,
-                    seed=proj_seed,
-                    proj_type=ProjectionType.rademacher,
-                    device=self.device,
-                )
+                print(f"[DEBUG] Gradient dimension: {grad_dim:,} ({grad_dim / 1e6:.1f}M parameters)")
+                print(f"[DEBUG] Gradient shape: {grad.shape}")
+                print(f"[DEBUG] Gradient device: {grad.device}")
+                print(f"[DEBUG] Gradient dtype: {grad.dtype}")
+                print(f"[DEBUG] Memory size: {grad.numel() * grad.element_size() / 1e9:.2f} GB")
+                # TEMPORARILY COMMENTED OUT FOR DEBUGGING
+                # projector = BasicProjector(
+                #     grad_dim=grad_dim,
+                #     proj_dim=proj_dim,
+                #     seed=proj_seed,
+                #     proj_type=ProjectionType.rademacher,
+                #     device=self.device,
+                # )
+                print("[DEBUG] Skipping projector initialization for now...")
+                return  # Exit early to test gradient collection only
 
-            projection = projector.project(grad.unsqueeze(0), model_id=0)
-            all_projections.append(projection.cpu())
-            all_texts.append(text_batch)
+            # projection = projector.project(grad.unsqueeze(0), model_id=0)
+            # all_projections.append(projection.cpu())
+            # all_texts.append(text_batch)
 
             if (i + 1) % 10 == 0:
                 print(f"Processed {i + 1}/{len(loader)} batches...")
