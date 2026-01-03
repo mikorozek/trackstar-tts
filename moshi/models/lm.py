@@ -793,7 +793,7 @@ class LMGen(StreamingModule[_LMGenState]):
                 input_ = input_.repeat(2, 1, 1)
             if self.cfg_is_no_text:
                 input_[B:, :1] = torch.where(~is_init[:, :1], zero, input_[B:, :1])
-        # Tu jest sekcja kodu którą dodałem...
+        # START_ZMIANY
         if self.gradient_accumulator is not None:
             for layer in self.lm_model.transformer.layers:
                 if (
